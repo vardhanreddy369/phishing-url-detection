@@ -1,0 +1,205 @@
+\documentclass[sigconf]{acmart}
+\AtBeginDocument{%
+  \providecommand\BibTeX{{%
+    \normalfont B\kern-0.5em{\scshape i\kern-0.25em b}\kern-0.8em\TeX}}}
+
+\settopmatter{printacmref=false}
+\setcopyright{none}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\pagestyle{plain}
+
+\setcopyright{none}
+\makeatletter
+\renewcommand\@formatdoi[1]{\ignorespaces}
+\makeatother
+\graphicspath{{./images/}} 
+
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\begin{document}
+\title{Phishing URL Detection Using Machine Learning and Lexical Features}
+\author{Sri Vardhan Reddy Gutta}
+\affiliation{\institution{University of Central Florida}\city{Orlando}\state{Florida}\country{USA}}
+\begin{abstract}
+This project evaluates phishing detection using information available in a URL string, without visiting the website. Logistic Regression, Random Forest, and XGBoost are compared using 13 lexical features from 235,370 unique PhiUSIIL URLs. Fixed model settings are evaluated with five-fold development-pool validation, a reserved random test set, and a separate hostname-disjoint holdout. On 47,074 test URLs, Random Forest and XGBoost achieve 99.586\% and 99.590\% accuracy, respectively; the difference is only two errors. Random Forest detects 99.046\% of phishing URLs on the hostname-disjoint holdout. Removing the HTTPS feature reduces random-test recall to 68.290\%, 89.783\%, and 96.662\% for the three models. The results support the usefulness of simple URL features within this dataset while exposing dependence on scheme-related collection patterns. Hostname separation alone does not establish robustness to future phishing campaigns, new datasets, or deliberate evasion.
+\end{abstract}
+\maketitle
+\pagestyle{plain}
+\noindent\textbf{Code and artifacts:} \url{https://github.com/vardhanreddy369/phishing-url-detection}
+
+\section{Introduction \& Problem Statement}
+Phishing links direct users toward websites that may imitate a trusted service and request passwords or other private information. The URL is available before the page is opened, making it a useful place for an initial security check. A URL-only classifier can inspect an incoming link without downloading untrusted content. This project asks how much useful discrimination can be obtained from a small collection of URL measurements and how much the apparent performance depends on the evaluation design.
+
+\paragraph{Research questions.} The study addresses three questions: (1) How do a linear baseline and two tree ensembles compare when they receive identical lexical features? (2) Does performance remain high when training and evaluation contain no shared hostname strings? (3) How strongly do the models depend on the presence of HTTPS in the input URL? The third question matters because a secure transport scheme does not establish that the destination is trustworthy.
+
+\paragraph{Scope and contributions.} The implementation extracts 13 features, compares Logistic Regression (LR), Random Forest (RF), and XGBoost (XGB), and reports both aggregate metrics and error counts. It extends the milestone's 30,000-URL pilot with full-pool training, five-fold validation, a reserved test evaluation, and a hostname-separated experiment. A feature ablation removes HTTPS while holding the split and model settings fixed. The contribution is a reproducible empirical comparison and analysis of evaluation weaknesses, rather than a new detection algorithm.
+
+\paragraph{Threat model.} The classifier receives a URL and outputs a phishing score and binary decision. An attacker may choose the URL structure and use HTTPS. Website content, redirects, DNS information, certificate properties, and user interaction are outside the available evidence. Consequently, the system cannot establish that an accepted URL is safe. It can serve as one signal in a broader screening process.
+
+\section{Related Work}
+Ma et al.~\cite{ma} studied malicious-website classification using lexical and host-based information. Their approach motivates learning from URLs beyond exact blocklist membership. The present experiment is narrower: it uses 13 deterministic lexical features and no network-derived host information. Results from the two studies are not directly comparable because their datasets, feature spaces, and task definitions differ.
+
+Sahingoz et al.~\cite{sahingoz} examined machine-learning phishing detection using URL-derived features. This project follows the same broad direction but emphasizes scheme ablation and evaluation separation. PhiUSIIL~\cite{dataset} contains URLs, labels, and additional supplied attributes. Only its URL and label columns are used here; every model input is recomputed from the URL. Chen and Guestrin's XGBoost system~\cite{xgb} supplies the boosted-tree implementation. These works provide the dataset and methodological context; none supplies the experimental results reported below.
+
+\clearpage
+\section{Methodology}
+\subsection{Pipeline and Data Preparation}
+Figure~\ref{fig:pipeline} summarizes the complete process. The dataset is downloaded once from UCI. During feature extraction and model evaluation, the program does not request any of the URLs contained in the dataset. This avoids exposing the experiment to live phishing content and keeps the input evidence consistent across models.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=2.8mm, every node/.style={font=\small}, box/.style={draw,rounded corners,align=center,text width=6.5cm,minimum height=6mm},arr/.style={-{Stealth[length=2mm]}}]
+\node[box] (a) {Input: PhiUSIIL URL strings and labels};
+\node[box,below=of a] (b) {Remove duplicate URLs; parse strings; invert labels};
+\node[box,below=of b] (c) {Extract 13 lexical features; HTTPS ablation: 12};
+\node[box,below=of c] (d) {Reserve 20\% random test; use 80\% development pool};
+\node[box,below=of d] (e) {Train LR, RF, XGB with fixed settings\newline Five-fold development validation; hostname holdout};
+\node[box,below=of e] (f) {Output: phishing scores and binary decisions};
+\node[box,below=of f] (g) {Evaluate: confusion counts, recall, FPR, F1, AUC, AP};
+\foreach \x/\y in {a/b,b/c,c/d,d/e,e/f,f/g} \draw[arr] (\x)--(\y);
+\end{tikzpicture}
+\caption{Input, preprocessing, learning, prediction, and evaluation pipeline. Hostname holdout is formed inside the development pool; it does not replace the reserved random test set.}
+\Description{A vertical pipeline from labeled URLs through cleaning, lexical features, data splits, model training, predictions, and evaluation.}
+\label{fig:pipeline}
+\end{figure}
+
+The source CSV contains 235,795 rows. Removing 425 repeated URL strings leaves 235,370 unique URLs. The URL and label columns have no missing entries. The milestone parsing checks found that the remaining URLs used HTTP or HTTPS and had parseable hostnames. These checks concern representation, not whether a destination exists or remains active. The final CSV's SHA-256 matches the milestone record; the full digest is preserved in the result files.
+
+The source label is 1 for legitimate and 0 for phishing. It is inverted so that phishing is the positive class throughout this report. The cleaned data contains 100,520 phishing and 134,850 legitimate URLs. Class proportions are retained by stratification where indicated. Exact-string deduplication takes place before partitioning so that identical input strings cannot appear on both sides of a split.
+
+\subsection{Lexical Feature Representation}
+Table~\ref{tab:features} defines the complete input representation. Lengths and character counts use the original URL string. The parser supplies the hostname, path, scheme, and query. Counts are deterministic and do not learn from labels. The five suspicious tokens are fixed before training: \texttt{login}, \texttt{verify}, \texttt{account}, \texttt{secure}, and \texttt{update}.
+
+\begin{table}[h]
+\caption{Feature definitions. No supplied webpage feature is used.}
+\label{tab:features}
+\small
+\begin{tabular}{p{.35\columnwidth}p{.54\columnwidth}}
+\toprule Feature & Definition \\\midrule
+URL length & Number of characters in the full URL \\
+Hostname length & Number of characters in parsed hostname \\
+Path length & Number of characters in parsed path \\
+Hostname dots & Count of periods in hostname \\
+Digits & Count of digit characters in full URL \\
+Special characters & Count of characters that are not alphanumeric \\
+IP hostname & 1 if hostname parses as an IP address; otherwise 0 \\
+HTTPS & 1 if scheme is HTTPS; otherwise 0 \\
+Query count & Number of parsed query pairs, retaining blank values \\
+Suspicious tokens & Sum of case-insensitive substring occurrences \\
+Hyphens; at-signs; percent signs & Three separate full-URL character counts \\\bottomrule
+\end{tabular}
+\end{table}
+
+Hostname dots are a structural proxy, not a count of registered-domain components. Token matching is substring matching rather than word-boundary matching. Special-character counts include structural separators such as slashes and colons. These choices are simple and reproducible, but they can represent several underlying causes with the same number. A feature should therefore be interpreted as a statistical cue, not an explanation of malicious intent.
+
+\clearpage
+\subsection{Partitioning and Model Settings}
+A stratified 80/20 split with seed 42 creates a development pool of 188,296 URLs and a reserved random test set of 47,074. The test set contains 20,104 phishing and 26,970 legitimate URLs. Fixed settings from the milestone are retained; no test-driven parameter search is performed. Each full-feature model is trained on the complete development pool before random-test evaluation. All models use the same partitions and a phishing-score threshold of 0.5.
+
+Five-fold stratified cross-validation is performed within the development pool with shuffling and seed 42. Scaling for LR is fitted inside each training fold. Cross-validation measures variability across these particular random folds; it does not create independence between related URLs from the same campaign. Its fold standard deviations are descriptive and are not confidence intervals for performance on future traffic.
+
+For the hostname experiment, \texttt{GroupShuffleSplit} selects 20\% of unique hostname groups from the development pool, using seed 42. It yields 150,040 training and 38,256 evaluation URLs. There are zero shared hostname strings. The held-out subset contains 16,671 phishing and 21,585 legitimate URLs. Group selection is not stratified, so its row count and class ratio differ from a simple 20\% row split. Different subdomains of the same registered domain can still appear across this boundary.
+
+\begin{table}[h]
+\caption{Fixed settings shared across evaluation protocols. Other library settings remain at their recorded-version defaults.}
+\label{tab:settings}
+\small
+\begin{tabular}{lp{.73\columnwidth}}
+\toprule Model & Settings \\\midrule
+LR & StandardScaler; maximum 1,000 iterations; seed 42 \\
+RF & 100 trees; maximum depth 16; minimum leaf size 2; two worker threads; seed 42 \\
+XGB & 150 trees; maximum depth 5; learning rate 0.1; row and column sampling 0.8; two worker threads; seed 42 \\\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{HTTPS ablation.} Each holdout experiment is repeated after dropping only the HTTPS column. Models are retrained using the remaining 12 features, with the same settings, labels, and partitions. The ablation measures dependence on that explicit feature in this pipeline. It is not a causal estimate of the effect of deploying HTTPS on a real phishing site: other URL features can correlate with scheme, and the distribution of the input URLs is unchanged.
+
+\subsection{Evaluation Metrics}
+Let TP denote detected phishing URLs, FN missed phishing URLs, FP legitimate URLs flagged as phishing, and TN accepted legitimate URLs. Let $N=TP+TN+FP+FN$. The thresholded metrics are defined separately below:
+\begin{equation}\mathrm{Accuracy}=\frac{TP+TN}{N}.\end{equation}
+\begin{equation}\mathrm{Precision}=\frac{TP}{TP+FP}.\end{equation}
+\begin{equation}\mathrm{Recall}=\frac{TP}{TP+FN}.\end{equation}
+\begin{equation}\mathrm{F1}=\frac{2TP}{2TP+FP+FN}.\end{equation}
+\begin{equation}\mathrm{FPR}=\frac{FP}{FP+TN}.\end{equation}
+Recall captures missed-attack risk, while FPR describes the burden placed on legitimate links. Precision depends on class prevalence; F1 balances precision and recall without directly using TN. Accuracy provides an overall error fraction but is insufficient by itself when attack prevalence or error costs change.
+
+ROC-AUC summarizes score ranking over thresholds and can be interpreted as the probability that a randomly selected phishing URL receives a higher score than a legitimate URL, with ties counted halfway. Average precision (AP) summarizes the precision--recall curve:
+\begin{equation}\mathrm{AP}=\sum_k (R_k-R_{k-1})P_k,\end{equation}
+where $P_k$ and $R_k$ are precision and recall at successive thresholds. AP is useful for the positive class, but its value also depends on prevalence. Neither ranking metric guarantees a suitable operating point at threshold 0.5. Confusion counts are therefore reported alongside percentages.
+
+\clearpage
+\section{Evaluation \& Results}
+\subsection{Reproduction and Development Validation}
+Experiments use Python 3.12.14, NumPy 2.3.5, pandas 2.2.3, scikit-learn 1.8.0, and XGBoost 3.4.1. The source CSV is identified by its full SHA-256 digest in \texttt{final\_results.json}. The repository contains the feature extractor, fixed model factory, holdout evaluation, cross-validation script, pinned requirements, and machine-readable results. It excludes the source CSV; the download instructions identify the UCI release explicitly.
+
+The milestone used 24,000 training and 6,000 validation URLs. Its reported accuracies were 99.30\% for LR, 99.52\% for RF, and 99.48\% for XGB. Those values are development evidence rather than final test results. The final evaluation increases the training size and tests the settings already specified in the milestone. It does not treat a comparison across different sample sizes as a controlled learning-curve experiment.
+
+\input{cv_table.tex}
+Table~\ref{tab:cv} reports mean and sample standard deviation across five development folds. RF and XGB both perform strongly with the full feature set, and their fold results overlap closely. The variation reflects the particular random partitions and model seeds used here. No hypothesis test or campaign-level resampling was conducted, so the values should not be used to claim that one ensemble is significantly better.
+
+\subsection{Reserved Random Test}
+Table~\ref{tab:test} reports results on the reserved 47,074 URLs. Always predicting legitimate would achieve 57.293\% accuracy and zero phishing recall. Each trained model improves substantially over that baseline. LR produces the fewest false positives, but its 287 missed phishing links exceed both tree models' counts. RF misses 175 phishing URLs and flags 20 legitimate URLs. XGB misses 177 and flags 16, yielding two fewer total errors than RF.
+
+\input{test_table.tex}
+
+The difference between RF and XGB is operationally small on this split. XGB has higher accuracy and F1, while RF has slightly higher recall. This is a tradeoff between missed phishing links and false alerts, rather than a consistent ordering across all metrics. A selection based only on accuracy would hide that distinction.
+
+\input{ranking_table.tex}
+The ranking metrics in Table~\ref{tab:ranking} reinforce that both ensembles separate the classes well within this dataset. However, ROC-AUC and AP describe rankings, not the confidence calibration of the scores. A score of 0.9 is not validated here as a 90\% phishing probability. Threshold adjustment or probability calibration would require a separate development procedure rather than choosing settings after inspecting the test labels.
+
+The random test shares 2,081 hostname strings with its training pool. Exact-string deduplication prevents identical URL overlap but leaves related pages and host-specific patterns. The hostname experiment addresses this specific overlap. It does not establish that the random-test results are invalid; it clarifies the population to which the observed performance most directly applies.
+
+\clearpage
+\subsection{Hostname Holdout and HTTPS Ablation}
+Table~\ref{tab:host} presents the hostname-disjoint results. RF has the highest accuracy and recall in this experiment: 99.548\% and 99.046\%. It misses 159 phishing URLs and flags 14 legitimate URLs. XGB misses 167 and flags 15. These results show that the strong full-feature performance does not require identical hostname strings in the training subset. They do not rule out collection bias or overlap at the registered-domain, infrastructure, or campaign level.
+
+\input{host_table.tex}
+
+The hostname and random protocols use different training sizes, evaluated URLs, and class proportions. A numerical difference between them therefore cannot isolate the causal effect of hostname overlap. The defensible conclusion is that performance remains high under this additional separation, not that separation improves or reduces detection by an identified amount.
+
+\begin{figure}[h]
+\centering\includegraphics[width=\columnwidth]{ablation.pdf}
+\caption{Phishing recall with all 13 features and after removing HTTPS. Bars are deterministic results for the recorded splits; they are not averages over repeated runs.}
+\Description{Two panels compare recall of LR, RF, and XGB with and without HTTPS for random and hostname holdouts. All models lose recall, with the largest reduction for LR.}
+\label{fig:ablation}
+\end{figure}
+
+Removing HTTPS exposes a substantial dependence on scheme information (Figure~\ref{fig:ablation}). On the random test, accuracy becomes 85.468\% for LR, 95.424\% for RF, and 98.403\% for XGB. Recall falls to 68.290\%, 89.783\%, and 96.662\%, respectively. The RF recall drop is 9.346 percentage points; the XGB drop is 2.457 points. The no-HTTPS models generate 466, 100, and 81 false positives, compared with 9, 20, and 16 when HTTPS is included.
+
+The pattern also appears with separated hostnames. Without HTTPS, hostname-holdout accuracy is 85.511\%, 96.683\%, and 98.513\%; recall is 69.096\%, 92.850\%, and 96.989\%. XGB retains the best no-HTTPS performance, suggesting that its learned interactions among the remaining features are useful on these splits. This is an empirical observation about the fixed configurations; the study does not attribute the result to a particular internal mechanism.
+
+\paragraph{Why scheme is predictive here.} All 134,850 legitimate URLs in the cleaned dataset use HTTPS, compared with 48,885 of 100,520 phishing URLs (48.632\%). A rule that predicts phishing for every HTTP URL and legitimate for every HTTPS URL therefore has zero false positives on the cleaned dataset and detects 51.368\% of its phishing URLs. This is a calculation on the full dataset for descriptive context, not a separately selected test baseline. It illustrates how dataset construction can make a simple feature unusually informative.
+
+RF assigns HTTPS 42.231\% of its normalized impurity-based importance in the full random-test training run, followed by path length at 26.291\% and digit count at 10.245\%. Importance reflects how the fitted forest uses the features; it does not establish causation, independent information content, or stability under distribution change.
+
+\clearpage
+\section{Discussion \& Challenges}
+\subsection{Interpretation and Practical Implications}
+The strongest finding is the combination of high within-dataset accuracy and clear feature dependence. URL-only features distinguish most labels in PhiUSIIL without opening destinations. Both ensembles remain strong when identical hostname strings are separated. At the same time, the HTTPS ablation shows why a headline accuracy is insufficient: a relatively small representation can inherit substantial information from how examples were collected and labeled.
+
+A detector intended for use beyond this dataset should not treat HTTPS as evidence that a page is benign. The current classifier can learn that association because every legitimate example here uses HTTPS. Realistic deployment validation would need legitimate HTTP links, HTTPS phishing links, and examples drawn from the intended traffic population. That requirement concerns data coverage, not simply model complexity. Adding trees cannot by itself demonstrate coverage of an absent class--feature combination.
+
+\paragraph{Error costs.} Under the full random-test evaluation, LR avoids 11 false alerts relative to RF but misses 112 additional phishing URLs. RF detects two more phishing URLs than XGB while producing four additional false alerts. Which balance is acceptable depends on whether the system warns a user, blocks a link, or routes a case to review. No operational cost function was supplied, so this report retains the same threshold across models and presents the tradeoff directly.
+
+\paragraph{Prevalence.} The test set contains approximately 42.71\% phishing URLs. Precision measured at that prevalence will not generally transfer to a much lower-prevalence stream. Even a small FPR can generate many false alerts when legitimate links dominate. Deployment decisions should use representative data and explicit review capacity rather than treating the observed near-perfect precision as a universal property.
+
+\subsection{Limitations and Challenges}
+\paragraph{Separation granularity.} Hostname grouping addresses exact host overlap but allows related subdomains across partitions. Registered-domain grouping with a versioned public-suffix list would be stronger. Campaign or infrastructure grouping would address other dependencies, but this experiment does not establish reliable campaign identities. Random cross-validation also shares this limitation.
+
+\paragraph{Time and external validity.} No chronological evaluation or independent dataset is included. A static random holdout does not test future URL structures, changing attacker behavior, or new collection sources. The labels are accepted from the dataset; individual ground-truth audits are outside the completed work. The classifier is therefore supported as an offline dataset experiment, not a validated production defense.
+
+\paragraph{Feature ambiguity and evasion.} Lengths and character counts discard order and meaning. Distinct URLs can share the same vector, and attackers can alter lexical patterns or use a compromised legitimate host. The ablation tests retraining without a feature; it does not simulate adaptive evasion, changing URL schemes, or visiting modified destinations. Additional content or reputation evidence could complement lexical features, but would introduce collection costs and new validation requirements.
+
+\paragraph{Model assessment.} The study uses fixed settings and one hostname split. Five development folds provide useful descriptive variation but do not quantify all sampling uncertainty. No calibrated probability model, tuned alert threshold, deployment latency benchmark, or adversarial stress test is claimed. Training-time measurements in the JSON files are single-run diagnostics and are not hardware-independent efficiency comparisons.
+
+\paragraph{Reproducibility.} Matching the dataset checksum and label convention was essential because reversed labels would silently reverse precision and recall interpretations. Keeping feature extraction deterministic, fitting scaling only on training rows, and preserving all split seeds make the pipeline inspectable. The repository records separate outputs for random testing, hostname holdout, and cross-validation so that their sample populations cannot be confused.
+
+\section{Concluding Remarks}
+This project compared LR, RF, and XGB using 13 URL-only features. Full-pool training and reserved testing confirm strong performance within PhiUSIIL: RF and XGB each exceed 99.58\% random-test accuracy, and their difference is only two total errors. A hostname-disjoint experiment retains high recall, while HTTPS ablation reveals a substantial dependency that is strongest for LR. XGB retains the highest accuracy among the tested configurations without HTTPS.
+
+The practical contribution is a reproducible pipeline and a more careful interpretation of its results. The next priority is registered-domain and time-based separation, followed by evaluation on an independent dataset and calibration on representative traffic. Those checks would test whether the useful patterns found here transfer beyond the dataset that produced them.
+
+\clearpage
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+\end{document}

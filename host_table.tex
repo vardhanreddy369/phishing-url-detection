@@ -1,0 +1,14 @@
+\begin{table}[h]
+\caption{Hostname-disjoint holdout: 38,256 URLs, no shared hostname strings. Rates are percentages.}
+\label{tab:host}
+\centering\small
+\begin{tabular}{lrrrrr}
+\toprule
+Model & Accuracy & Recall & FPR & FP & FN \\
+\midrule
+LR & 99.305 & 98.446 & 0.032 & 7 & 259 \\
+RF & 99.548 & 99.046 & 0.065 & 14 & 159 \\
+XGB & 99.524 & 98.998 & 0.069 & 15 & 167 \\
+\bottomrule
+\end{tabular}
+\end{table}
